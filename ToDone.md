@@ -230,6 +230,9 @@ Support today:
 
 Newest first. Format: `### YYYY-MM-DD — summary (commit)`, then a line or two.
 
+### 2027-01-01 — Debian preflight 1.2.0: broken third-party sources are a WARN (feature/debian-preflight)
+Second Parrot run: 16 PASS, 0 WARN; Hyprland 0.57.2 from Parrot (16 packages without Recommends; 99 with the build deps), nothing from backports, nothing that starts in Plasma (hyprland's postinst sets a file capability), VA-API H.264 decode and encode and Vulkan pass, Timeshift present. The only FAIL: three third-party sources (CrossPaste, griffo.io, nushell on fury.io) failing `apt update`. 1.2.0 reports those as a WARN (they give apt no packages), and install.sh carries on past them while keeping the plan check.
+
 ### 2027-01-01 — Debian preflight 1.1.0 after the first Parrot 7.5 run (feature/debian-preflight)
 First run (Parrot 7.5, lightdm, Intel Iris Xe, btrfs): no upgrades or removals, but Hyprland came from Parrot's own repo (0.57.2+ds-1parrot11), and with Recommends it pulls in `parrot-desktop-hyprland` (96 packages); the isolated `apt update` also failed. 1.1.0: `--no-install-recommends` by default (`--with-recommends`), backports source and pin only when the plan uses them, apt update errors shown in the log, and a look inside the planned .debs (autostart entries without NotShowIn=KDE, services enabled in postinst, alternatives, setcap, polkit, udev; `--no-scan`). Self-test adds 5 autostart cases; the scan was tried on blueman + avahi here.
 

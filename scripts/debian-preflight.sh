@@ -3,7 +3,11 @@
 #= debian-preflight.sh — read-only checks before installing Hyprland (from
 #= trixie-backports) and gliff's build dependencies on a Debian 13 desktop
 #= you depend on, such as ParrotOS 7 with KDE Plasma.
-#= Version: 1.1.0
+#= Version: 1.2.0
+#=   1.2.0: a source that fails to update is a WARN (it gives apt no packages,
+#=          so it cannot be part of the plan); FAIL only if the plan itself
+#=          does not resolve. install.sh carries on past those sources and
+#=          still stops if apt's plan differs from the preflight's.
 #=   1.1.0: no Recommends by default (--with-recommends to keep them);
 #=          backports only added when the plan takes a package from it;
 #=          looks inside the planned packages for desktop autostart entries,
@@ -58,6 +62,7 @@ BUILD_PKGS="build-essential pkg-config cmake nasm git curl python3 libgtk-4-dev 
 BACKPORTS_LINE_KEY=/usr/share/keyrings/debian-archive-keyring.gpg
 
 PASS=0 WARN=0 FAIL=0
+UPDATE_ERR=0
 LOG=/dev/null
 
 usage() { sed -n 's/^#= \{0,1\}//p' "$0" | sed -n '/^Usage:/,/^Logging:/p'; }
@@ -259,7 +264,7 @@ LOG="$OUT/preflight-$STAMP.log"
 : > "$LOG"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/gliff-preflight.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
-log "gliff Debian preflight 1.1.0 — $(date -Is) — read-only; output in $OUT"
+log "gliff Debian preflight 1.2.0 — $(date -Is) — read-only; output in $OUT"
 
 #= ---- 1. the system ----------------------------------------------------------
 section "1. System"
@@ -314,12 +319,13 @@ APT=(apt-get -o Dir::Etc::SourceList="$WORK/sources.list" -o Dir::Etc::SourcePar
      -o APT::Sandbox::User="$(id -un)" -o Acquire::Languages=none)
 if "${APT[@]}" -q update > "$OUT/apt-update-$STAMP.txt" 2>&1; then
     if grep -qE '^(W|E): .*trixie-backports' "$OUT/apt-update-$STAMP.txt"; then
-        fail "trixie-backports could not be read or verified: $(grep -E '^(W|E): .*trixie-backports' "$OUT/apt-update-$STAMP.txt" | head -n 2 | tr '\n' ' ')"
+        warn "trixie-backports could not be read or verified (only matters if the plan needs it): $(grep -E '^(W|E): .*trixie-backports' "$OUT/apt-update-$STAMP.txt" | head -n 2 | tr '\n' ' ')"
     else
         pass "package lists read (yours plus trixie-backports), into a temporary folder"
     fi
 else
-    fail "apt-get update (isolated) failed (see $OUT/apt-update-$STAMP.txt):"
+    UPDATE_ERR=1
+    warn "some sources failed to update (see $OUT/apt-update-$STAMP.txt); they give apt no packages, so they are not in the plan, but fix or disable them:"
     { grep -E '^(E|W|Err):' "$OUT/apt-update-$STAMP.txt" || tail -n 5 "$OUT/apt-update-$STAMP.txt"; } | head -n 8 | while read -r l; do log "        $l"; done
 fi
 INST_OPTS=(--no-install-recommends)
@@ -441,7 +447,12 @@ fi
         [ -n "${BP_SRC:-}" ] && echo "sudo install -m644 '$OUT/trixie-backports.list' /etc/apt/sources.list.d/trixie-backports.list"
         echo "sudo install -m644 '$OUT/hyprland-backports.pref' /etc/apt/preferences.d/gliff-hyprland-backports.pref"
     fi
-    echo "sudo apt update"
+    if [ "$UPDATE_ERR" = 1 ]; then
+        echo "#= Some sources failed to update in the preflight: carry on past them; the plan check below still guards."
+        echo "sudo apt update || echo 'apt update reported errors (above); continuing to the plan check'"
+    else
+        echo "sudo apt update"
+    fi
     echo "apt-get -s install ${INST_OPTS[*]} $SERVER_PKGS $BUILD_PKGS $EXTRA | grep -E '^(Inst|Remv)' > '$OUT/sim-final.txt'"
     echo "cmp -s '$OUT/sim-final.txt' '$OUT/sim-expected.txt' || { echo 'apt would now do something else than the preflight saw: stopping'; diff '$OUT/sim-expected.txt' '$OUT/sim-final.txt'; exit 1; }"
     echo "sudo apt install ${INST_OPTS[*]} $SERVER_PKGS $BUILD_PKGS $EXTRA"
