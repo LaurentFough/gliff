@@ -230,6 +230,9 @@ Support today:
 
 Newest first. Format: `### YYYY-MM-DD — summary (commit)`, then a line or two.
 
+### 2027-01-01 — Debian 13 / ParrotOS 7 read-only preflight for Hyprland + build deps (feature/debian-preflight)
+`scripts/debian-preflight.sh` 1.0.0: isolated apt simulation with trixie-backports pinned to the Hyprland family; FAIL on any removal or non-Hyprland backport upgrade; GPU/desktop/disk/snapshot checks; writes guarded install.sh and rollback.sh. Self-test passes (mawk-safe); smoke-run end-to-end on Ubuntu. `docs/debian.md` adds the 3-stage plan (preflight → distrobox → install).
+
 ### 2026-11-12 — Upstream PR branches (from omacom/main 0.4.3)
 `pr/linux-install-root` (2c3b6c5): upstream's `bin/install` does its root steps through GLIFF_AUTH / PACMAN_AUTH / sudo / doas / su instead of `makepkg -fsi`; `scripts/install-root-check.sh` in check.sh (fails on the old script). `pr/linux-mesh-machines` (374c062): `gliff_transport::mesh` + the address-bar mesh menu and `gliff --mesh [--offline] [--json]`, ported to upstream's `main.rs`/`recent.rs`. fmt and workspace clippy pass here; both need testing on Omarchy before the PRs are opened. Not sent to acrogenesis/gliff: both change upstream's code, not #47's. Mac and #80/#98-based features wait for those PRs upstream.
 
