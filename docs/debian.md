@@ -20,6 +20,9 @@ keywords: [trixie-backports, apt pinning, apt-get -s, distrobox, rollback]
 gliff-server needs Hyprland **0.54 or newer** (the `ext-image-copy-capture-v1`
 protocol it captures with). Debian 13 ships 0.41.2, and trixie-backports has
 0.55.2. gliff is tested on 0.56.2, so 0.55 should work but hasn't been tested.
+**ParrotOS 7.5 has its own Hyprland, 0.57.2** (`0.57.2+ds-1parrot11`, found by
+the first preflight run, 2026-12-31). So on Parrot you don't need backports,
+and the preflight's install.sh then adds no source and no pin.
 
 There are three stages, and each one only goes ahead if the one before passed.
 
@@ -42,6 +45,16 @@ What it does:
   family. An upgrade from Debian's own updates is a WARN: update the system
   first, then run the preflight again, so the only change left is the new
   packages.
+* Installs **without Recommends** by default. On Parrot, `hyprland` recommends
+  `parrot-desktop-hyprland`, which brings a whole second desktop: waybar,
+  Thunar, blueman, nm-applet, mako, gtklock, wsdd, pipewire-audio… (96
+  packages instead of about 15). gliff-server needs only Hyprland and its
+  portal. `--with-recommends` keeps them.
+* Downloads the planned packages (as you, into a temporary folder) and looks
+  inside them: desktop autostart entries that would also start in Plasma,
+  system services enabled at install, alternatives such as
+  `x-session-manager` or `x-terminal-emulator`, setcap, and polkit and udev
+  rules (`--no-scan` skips this).
 * Also checks the display manager and sessions, the KDE portal, the GPU
   (VA-API H.264, Vulkan), disk space and snapshot tools.
 * Saves `dpkg --get-selections` and writes `install.sh` and `rollback.sh` to

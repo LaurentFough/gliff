@@ -230,6 +230,9 @@ Support today:
 
 Newest first. Format: `### YYYY-MM-DD — summary (commit)`, then a line or two.
 
+### 2027-01-01 — Debian preflight 1.1.0 after the first Parrot 7.5 run (feature/debian-preflight)
+First run (Parrot 7.5, lightdm, Intel Iris Xe, btrfs): no upgrades or removals, but Hyprland came from Parrot's own repo (0.57.2+ds-1parrot11), and with Recommends it pulls in `parrot-desktop-hyprland` (96 packages); the isolated `apt update` also failed. 1.1.0: `--no-install-recommends` by default (`--with-recommends`), backports source and pin only when the plan uses them, apt update errors shown in the log, and a look inside the planned .debs (autostart entries without NotShowIn=KDE, services enabled in postinst, alternatives, setcap, polkit, udev; `--no-scan`). Self-test adds 5 autostart cases; the scan was tried on blueman + avahi here.
+
 ### 2027-01-01 — Debian 13 / ParrotOS 7 read-only preflight for Hyprland + build deps (feature/debian-preflight)
 `scripts/debian-preflight.sh` 1.0.0: isolated apt simulation with trixie-backports pinned to the Hyprland family; FAIL on any removal or non-Hyprland backport upgrade; GPU/desktop/disk/snapshot checks; writes guarded install.sh and rollback.sh. Self-test passes (mawk-safe); smoke-run end-to-end on Ubuntu. `docs/debian.md` adds the 3-stage plan (preflight → distrobox → install).
 

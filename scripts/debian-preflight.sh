@@ -3,7 +3,12 @@
 #= debian-preflight.sh — read-only checks before installing Hyprland (from
 #= trixie-backports) and gliff's build dependencies on a Debian 13 desktop
 #= you depend on, such as ParrotOS 7 with KDE Plasma.
-#= Version: 1.0.0
+#= Version: 1.1.0
+#=   1.1.0: no Recommends by default (--with-recommends to keep them);
+#=          backports only added when the plan takes a package from it;
+#=          looks inside the planned packages for desktop autostart entries,
+#=          system services they enable, alternatives and setcap;
+#=          shows apt update's errors in the log.
 #=
 #= It changes nothing on the system: no sudo, no package installs, no edits
 #= under /etc. apt runs with its own lists and cache in a temporary folder,
@@ -26,9 +31,12 @@
 #= simulations, the pin and source files to install if it passes, the exact
 #= install and rollback commands, and `dpkg --get-selections` as it is now.
 #=
-#= Usage: scripts/debian-preflight.sh [-o OUT] [-x "PKG …"] [--self-test] [-h]
+#= Usage: scripts/debian-preflight.sh [-o OUT] [-x "PKG …"] [--with-recommends] [--no-scan] [--self-test] [-h]
 #=   -o OUT         output folder (default ~/gliff-preflight)
 #=   -x "PKG …"     also simulate these (e.g. "distrobox podman")
+#=   --with-recommends  let apt add Recommends (on ParrotOS that brings the
+#=                  whole parrot-desktop-hyprland desktop: bar, file manager…)
+#=   --no-scan      don't download the planned packages to look inside them
 #=   --self-test    test the simulation parser on built-in samples, then exit
 #= Exit: 0 all PASS, 2 warnings only, 1 a FAIL (do not install).
 #= Logging: stdout and OUT/preflight-<time>.log.
@@ -39,6 +47,8 @@ set -euo pipefail
 OUT="$HOME/gliff-preflight"
 EXTRA=""
 SELF_TEST=0
+RECOMMENDS=0
+SCAN=1
 #= The packages the pin lets come from backports: Hyprland and its own
 #= libraries (aquamarine, hyprutils, hyprlang, hyprcursor, hyprgraphics…).
 ALLOW_GLOBS="hypr* libhypr* aquamarine* libaquamarine* xdg-desktop-portal-hyprland hyprwayland-scanner"
@@ -57,6 +67,8 @@ while [ $# -gt 0 ]; do
         -o) OUT=${2:?-o needs a folder}; shift 2 ;;
         -x) EXTRA=${2:?-x needs package names}; shift 2 ;;
         --self-test) SELF_TEST=1; shift ;;
+        --with-recommends) RECOMMENDS=1; shift ;;
+        --no-scan) SCAN=0; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown option: $1" >&2; usage >&2; exit 64 ;;
     esac
@@ -131,6 +143,75 @@ judge() {
     fi
 }
 
+#= judge_autostart FILE PKG NAME: does this autostart entry start in Plasma?
+judge_autostart() {
+    local only not hidden
+    only=$(sed -n 's/^OnlyShowIn=//p' "$1" | head -n 1)
+    not=$(sed -n 's/^NotShowIn=//p' "$1" | head -n 1)
+    hidden=$(sed -n 's/^Hidden=//p' "$1" | head -n 1)
+    if [ "$hidden" = true ]; then
+        log "      ok: $2 $3 (Hidden)"
+    elif [ -n "$only" ]; then
+        case ";$only;" in
+            *";KDE;"*) warn "$2: $3 starts in Plasma too (OnlyShowIn=$only)" ;;
+            *) log "      ok: $2 $3 only in $only" ;;
+        esac
+    else
+        case ";$not;" in
+            *";KDE;"*) log "      ok: $2 $3 (NotShowIn=$not)" ;;
+            *) warn "$2: $3 starts in every desktop, Plasma included (remove it or add NotShowIn=KDE in ~/.config/autostart)" ;;
+        esac
+    fi
+}
+
+#= scan_debs SIMFILE LABEL: download the planned packages (into the temporary
+#= folder, as you) and look inside: autostart entries, services enabled at
+#= install, alternatives, setcap, polkit and udev rules.
+scan_debs() {
+    local d f pkg post a unit alt pkgs
+    pkgs=$(parse_sim "$1" | awk -F'\t' '$1 != "remove" {print $2}')
+    [ -n "$pkgs" ] || return 0
+    d="$WORK/debs-$2"; mkdir -p "$d"
+    # shellcheck disable=SC2086
+    if ! ( cd "$d" && "${APT[@]}" -q download $pkgs ) > "$OUT/download-$2-$STAMP.txt" 2>&1; then
+        warn "$2: could not download the packages to look inside them (see $OUT/download-$2-$STAMP.txt)"
+        return 0
+    fi
+    local n_auto=0 n_svc=0
+    for f in "$d"/*.deb; do
+        [ -e "$f" ] || continue
+        pkg=$(dpkg-deb -f "$f" Package)
+        dpkg-deb -c "$f" | sed -E 's/^([^ ]+ +){5}//; s/ -> .*//' > "$d/list"
+        while read -r a; do
+            n_auto=$((n_auto + 1))
+            dpkg-deb --fsys-tarfile "$f" | tar -xOf - "$a" > "$d/a.desktop" 2>/dev/null || continue
+            judge_autostart "$d/a.desktop" "$pkg" "${a##*/}"
+        done < <(grep -E '^\./etc/xdg/autostart/[^/]+\.desktop$' "$d/list")
+        post=$(dpkg-deb --ctrl-tarfile "$f" | tar -xOf - ./postinst 2>/dev/null || true)
+        [ -n "$post" ] || continue
+        while read -r unit; do
+            n_svc=$((n_svc + 1))
+            warn "$pkg: enables and starts the system service $unit at install (it also runs in Plasma; check what it does, e.g. whether it listens on the network)"
+        done < <(grep -v -- '--user' <<< "$post" | grep -oE "deb-systemd-helper (--quiet )?enable '?[^' ]+\.(service|socket|timer)" | awk '{print $NF}' | tr -d "'" | sort -u)
+        while read -r unit; do
+            log "      note: $pkg enables the user service $unit"
+        done < <(grep -- '--user' <<< "$post" | grep -oE "enable '?[^' ]+\.(service|socket|timer)" | awk '{print $NF}' | tr -d "'" | sort -u)
+        while read -r alt; do
+            case "$alt" in
+                x-session-manager|x-window-manager|x-terminal-emulator|x-www-browser|x-cursor-theme)
+                    warn "$pkg: registers the alternative $alt (auto mode picks the highest priority; check: update-alternatives --display $alt)" ;;
+                *) log "      note: $pkg registers the alternative $alt" ;;
+            esac
+        done < <(grep -oE 'update-alternatives +--install +[^ ]+ +[^ ]+' <<< "$post" | awk '{print $4}' | sort -u)
+        grep -q 'setcap' <<< "$post" && log "      note: $pkg sets file capabilities (setcap) in its postinst"
+        grep -qE '^\./(usr/share/polkit-1/rules\.d|etc/polkit-1)' "$d/list" && log "      note: $pkg adds polkit rules"
+        grep -qE '^\./(usr/)?lib/udev/rules\.d/' "$d/list" && log "      note: $pkg adds udev rules"
+    done
+    log "      looked inside $(ls "$d"/*.deb 2>/dev/null | wc -l) package(s): $n_auto autostart entr(y/ies), $n_svc enabled system service(s)"
+    [ "$n_auto" = 0 ] && [ "$n_svc" = 0 ] && pass "$2: nothing in these packages starts on its own in Plasma"
+    return 0
+}
+
 self_test() {
     local t; t=$(mktemp -d); LOG=/dev/null
     cat > "$t/ok" <<'S'
@@ -156,6 +237,14 @@ S
         else echo "FAIL $1: wanted $2/$3/$4, got $PASS/$WARN/$FAIL"; ok=0; fi
     }
     expect ok 1 0 0; expect bad 0 0 2; expect stale 0 1 0; expect err 0 0 1
+    auto() { # CONTENT WANT_WARN
+        printf '[Desktop Entry]\n%s\n' "$1" > "$t/a.desktop"
+        WARN=0; judge_autostart "$t/a.desktop" pkg a.desktop > /dev/null
+        if [ "$WARN" = "$2" ]; then echo "ok   autostart '$1' → warn=$WARN"
+        else echo "FAIL autostart '$1': wanted warn=$2, got $WARN"; ok=0; fi
+    }
+    auto "Exec=blueman-applet" 1; auto "OnlyShowIn=Hyprland;" 0; auto "NotShowIn=KDE;GNOME;" 0
+    auto "OnlyShowIn=KDE;XFCE;" 1; auto "Hidden=true" 0
     [ "$(parse_sim "$t/ok" | head -n 1)" = "$(printf 'install\tlibaquamarine8\t-\t0.9.5-1~bpo13+1\tDebian Backports:stable-backports')" ] \
         && echo "ok   parse: new package, version and release" || { echo "FAIL parse"; ok=0; }
     rm -rf "$t"
@@ -170,7 +259,7 @@ LOG="$OUT/preflight-$STAMP.log"
 : > "$LOG"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/gliff-preflight.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
-log "gliff Debian preflight 1.0.0 — $(date -Is) — read-only; output in $OUT"
+log "gliff Debian preflight 1.1.0 — $(date -Is) — read-only; output in $OUT"
 
 #= ---- 1. the system ----------------------------------------------------------
 section "1. System"
@@ -230,8 +319,11 @@ if "${APT[@]}" -q update > "$OUT/apt-update-$STAMP.txt" 2>&1; then
         pass "package lists read (yours plus trixie-backports), into a temporary folder"
     fi
 else
-    fail "apt-get update (isolated) failed: see $OUT/apt-update-$STAMP.txt"
+    fail "apt-get update (isolated) failed (see $OUT/apt-update-$STAMP.txt):"
+    { grep -E '^(E|W|Err):' "$OUT/apt-update-$STAMP.txt" || tail -n 5 "$OUT/apt-update-$STAMP.txt"; } | head -n 8 | while read -r l; do log "        $l"; done
 fi
+INST_OPTS=(--no-install-recommends)
+[ "$RECOMMENDS" = 1 ] && INST_OPTS=()
 BP_VER=$({ "${APT[@]}" -q -s install hyprland 2>/dev/null || true; } | awk '/^Inst hyprland /{print}' | sed -E 's/.*\(([^ ]+).*/\1/')
 log "      hyprland that would be installed: ${BP_VER:-none}"
 if [ -n "$BP_VER" ] && dpkg --compare-versions "${BP_VER%%+*}" ge 0.54; then
@@ -242,25 +334,47 @@ fi
 
 #= ---- 3. the Hyprland install --------------------------------------------------
 section "3. Installing Hyprland (pinned: only the Hyprland family from backports)"
-"${APT[@]}" -s install $SERVER_PKGS > "$OUT/sim-hyprland-$STAMP.txt" 2>&1 || true
+"${APT[@]}" -s install "${INST_OPTS[@]}" $SERVER_PKGS > "$OUT/sim-hyprland-$STAMP.txt" 2>&1 || true
+HYPR_REL=$(parse_sim "$OUT/sim-hyprland-$STAMP.txt" | awk -F'\t' '$2 == "hyprland" {print $5}')
+log "      hyprland comes from: ${HYPR_REL:-?}"
+if [ "$RECOMMENDS" = 0 ]; then
+    # shellcheck disable=SC2086
+    "${APT[@]}" -s install $SERVER_PKGS > "$OUT/sim-hyprland-recommends-$STAMP.txt" 2>&1 || true
+    WITH_REC=$(parse_sim "$OUT/sim-hyprland-recommends-$STAMP.txt" | awk -F'\t' '$1 == "install"' | wc -l)
+    log "      without Recommends; with them apt would add $WITH_REC package(s) (see sim-hyprland-recommends-$STAMP.txt; --with-recommends to keep them)"
+fi
 judge "$OUT/sim-hyprland-$STAMP.txt" "hyprland"
 NEW_SERVER=$(parse_sim "$OUT/sim-hyprland-$STAMP.txt" | awk -F'\t' '$1=="install"{print $2}' | tr '\n' ' ')
 
 #= ---- 4. build dependencies (Debian main) ----------------------------------------
 section "4. gliff's build dependencies"
 # shellcheck disable=SC2086
-"${APT[@]}" -s install $BUILD_PKGS > "$OUT/sim-build-$STAMP.txt" 2>&1 || true
+"${APT[@]}" -s install "${INST_OPTS[@]}" $BUILD_PKGS > "$OUT/sim-build-$STAMP.txt" 2>&1 || true
 judge "$OUT/sim-build-$STAMP.txt" "build dependencies"
 NEW_BUILD=$(parse_sim "$OUT/sim-build-$STAMP.txt" | awk -F'\t' '$1=="install"{print $2}' | tr '\n' ' ')
 if [ -n "$EXTRA" ]; then
     # shellcheck disable=SC2086
-    "${APT[@]}" -s install $EXTRA > "$OUT/sim-extra-$STAMP.txt" 2>&1 || true
+    "${APT[@]}" -s install "${INST_OPTS[@]}" $EXTRA > "$OUT/sim-extra-$STAMP.txt" 2>&1 || true
     judge "$OUT/sim-extra-$STAMP.txt" "extra ($EXTRA)"
 fi
 #= All together, as one install would see them.
 # shellcheck disable=SC2086
-"${APT[@]}" -s install $SERVER_PKGS $BUILD_PKGS $EXTRA > "$OUT/sim-all-$STAMP.txt" 2>&1 || true
+"${APT[@]}" -s install "${INST_OPTS[@]}" $SERVER_PKGS $BUILD_PKGS $EXTRA > "$OUT/sim-all-$STAMP.txt" 2>&1 || true
 judge "$OUT/sim-all-$STAMP.txt" "everything together"
+NEW_ALL=$(parse_sim "$OUT/sim-all-$STAMP.txt" | awk -F'\t' '$1=="install"{print $2}' | tr '\n' ' ')
+#= Backports is only needed when the plan takes something from it.
+NEED_BP=1
+if grep -q '^E: ' "$OUT/sim-all-$STAMP.txt"; then
+    log "      (apt could not resolve the plan: backports kept in install.sh, nothing to look inside)"; SCAN=0
+elif parse_sim "$OUT/sim-all-$STAMP.txt" | awk -F'\t' '$5 ~ /backports/ {f=1} END {exit !f}'; then
+    NEED_BP=1; log "      the plan takes packages from trixie-backports: install.sh adds it, with the pin"
+else
+    NEED_BP=0; pass "nothing comes from trixie-backports: your own sources have it all, so install.sh adds no source and no pin"
+fi
+if [ "$SCAN" = 1 ]; then
+    section "4b. Inside the planned packages (what starts on its own)"
+    scan_debs "$OUT/sim-all-$STAMP.txt" "plan"
+fi
 
 #= ---- 5. the desktop --------------------------------------------------------
 section "5. Desktop"
@@ -323,20 +437,22 @@ fi
     echo "#!/bin/sh"
     echo "#= Generated by debian-preflight.sh $STAMP. Review before running."
     echo "set -eu"
-    [ -n "${BP_SRC:-}" ] && echo "sudo install -m644 '$OUT/trixie-backports.list' /etc/apt/sources.list.d/trixie-backports.list"
-    echo "sudo install -m644 '$OUT/hyprland-backports.pref' /etc/apt/preferences.d/gliff-hyprland-backports.pref"
+    if [ "$NEED_BP" = 1 ]; then
+        [ -n "${BP_SRC:-}" ] && echo "sudo install -m644 '$OUT/trixie-backports.list' /etc/apt/sources.list.d/trixie-backports.list"
+        echo "sudo install -m644 '$OUT/hyprland-backports.pref' /etc/apt/preferences.d/gliff-hyprland-backports.pref"
+    fi
     echo "sudo apt update"
-    echo "apt-get -s install $SERVER_PKGS $BUILD_PKGS $EXTRA | grep -E '^(Inst|Remv)' > '$OUT/sim-final.txt'"
+    echo "apt-get -s install ${INST_OPTS[*]} $SERVER_PKGS $BUILD_PKGS $EXTRA | grep -E '^(Inst|Remv)' > '$OUT/sim-final.txt'"
     echo "cmp -s '$OUT/sim-final.txt' '$OUT/sim-expected.txt' || { echo 'apt would now do something else than the preflight saw: stopping'; diff '$OUT/sim-expected.txt' '$OUT/sim-final.txt'; exit 1; }"
-    echo "sudo apt install $SERVER_PKGS $BUILD_PKGS $EXTRA"
+    echo "sudo apt install ${INST_OPTS[*]} $SERVER_PKGS $BUILD_PKGS $EXTRA"
 } > "$OUT/install.sh"
 grep -E '^(Inst|Remv)' "$OUT/sim-all-$STAMP.txt" > "$OUT/sim-expected.txt" || true
 {
     echo "#!/bin/sh"
     echo "#= Undo: remove what the install added, then the pin and the source."
     echo "set -eu"
-    echo "sudo apt purge $NEW_SERVER $NEW_BUILD"
-    echo "sudo rm -f /etc/apt/preferences.d/gliff-hyprland-backports.pref /etc/apt/sources.list.d/trixie-backports.list"
+    echo "sudo apt purge $NEW_ALL"
+    [ "$NEED_BP" = 1 ] && echo "sudo rm -f /etc/apt/preferences.d/gliff-hyprland-backports.pref /etc/apt/sources.list.d/trixie-backports.list"
     echo "sudo apt update"
     echo "#= Compare with the saved list: dpkg --get-selections | diff '$OUT/selections-before-$STAMP.txt' -"
 } > "$OUT/rollback.sh"
@@ -344,7 +460,7 @@ chmod +x "$OUT/install.sh" "$OUT/rollback.sh"
 
 section "Summary"
 log "      PASS $PASS, WARN $WARN, FAIL $FAIL"
-log "      would add: ${NEW_SERVER}${NEW_BUILD}"
+log "      would add: $NEW_ALL"
 log "      review: $OUT/install.sh (stops if apt's plan changed) and $OUT/rollback.sh"
 if [ "$FAIL" -gt 0 ]; then log "      RESULT: do not install — send the log: $LOG"; exit 1; fi
 if [ "$WARN" -gt 0 ]; then log "      RESULT: safe as far as apt can tell; read the warnings"; exit 2; fi
