@@ -3,7 +3,12 @@
 #= debian-preflight.sh — read-only checks before installing Hyprland (from
 #= trixie-backports) and gliff's build dependencies on a Debian 13 desktop
 #= you depend on, such as ParrotOS 7 with KDE Plasma.
-#= Version: 1.2.0
+#= Version: 1.3.0
+#=   1.3.0: hyprland-guiutils with Hyprland (it asks for it at first login);
+#=          the look inside also flags files that change every session,
+#=          Plasma's included (/etc/profile.d, /etc/environment.d,
+#=          Xsession.d, /etc/xdg outside autostart, display manager config)
+#=          and dpkg diversions.
 #=   1.2.0: a source that fails to update is a WARN (it gives apt no packages,
 #=          so it cannot be part of the plan); FAIL only if the plan itself
 #=          does not resolve. install.sh carries on past those sources and
@@ -56,7 +61,7 @@ SCAN=1
 #= The packages the pin lets come from backports: Hyprland and its own
 #= libraries (aquamarine, hyprutils, hyprlang, hyprcursor, hyprgraphics…).
 ALLOW_GLOBS="hypr* libhypr* aquamarine* libaquamarine* xdg-desktop-portal-hyprland hyprwayland-scanner"
-SERVER_PKGS="hyprland xdg-desktop-portal-hyprland"
+SERVER_PKGS="hyprland hyprland-guiutils xdg-desktop-portal-hyprland"
 #= gliff's build dependencies on Debian (PKGBUILD depends/makedepends).
 BUILD_PKGS="build-essential pkg-config cmake nasm git curl python3 libgtk-4-dev libadwaita-1-dev libva-dev libdrm-dev libgbm-dev libvulkan-dev libwayland-dev libxkbcommon-dev libasound2-dev libdbus-1-dev openssh-client avahi-daemon mesa-vulkan-drivers mesa-va-drivers vainfo vulkan-tools"
 BACKPORTS_LINE_KEY=/usr/share/keyrings/debian-archive-keyring.gpg
@@ -192,6 +197,12 @@ scan_debs() {
             dpkg-deb --fsys-tarfile "$f" | tar -xOf - "$a" > "$d/a.desktop" 2>/dev/null || continue
             judge_autostart "$d/a.desktop" "$pkg" "${a##*/}"
         done < <(grep -E '^\./etc/xdg/autostart/[^/]+\.desktop$' "$d/list")
+        while read -r a; do
+            n_auto=$((n_auto + 1))
+            warn "$pkg: installs ${a#.} (applies to every session, Plasma included: read it before installing)"
+        done < <(grep -E '^\./(etc/profile\.d/.+|etc/environment\.d/.+|usr/lib/environment\.d/.+|etc/X11/Xsession\.d/.+|etc/xdg/[^a][^/]*/.+|etc/xdg/[^/]+\.conf|etc/lightdm/.+|etc/sddm\.conf\.d/.+|usr/lib/systemd/user-environment-generators/.+)$' "$d/list")
+        dpkg-deb --ctrl-tarfile "$f" | tar -xOf - ./preinst ./postinst 2>/dev/null | grep -q 'dpkg-divert' &&
+            warn "$pkg: diverts another package's file (dpkg-divert): read its preinst/postinst"
         post=$(dpkg-deb --ctrl-tarfile "$f" | tar -xOf - ./postinst 2>/dev/null || true)
         [ -n "$post" ] || continue
         while read -r unit; do
@@ -212,7 +223,7 @@ scan_debs() {
         grep -qE '^\./(usr/share/polkit-1/rules\.d|etc/polkit-1)' "$d/list" && log "      note: $pkg adds polkit rules"
         grep -qE '^\./(usr/)?lib/udev/rules\.d/' "$d/list" && log "      note: $pkg adds udev rules"
     done
-    log "      looked inside $(ls "$d"/*.deb 2>/dev/null | wc -l) package(s): $n_auto autostart entr(y/ies), $n_svc enabled system service(s)"
+    log "      looked inside $(ls "$d"/*.deb 2>/dev/null | wc -l) package(s): $n_auto autostart or session-wide file(s), $n_svc enabled system service(s)"
     [ "$n_auto" = 0 ] && [ "$n_svc" = 0 ] && pass "$2: nothing in these packages starts on its own in Plasma"
     return 0
 }
@@ -264,7 +275,7 @@ LOG="$OUT/preflight-$STAMP.log"
 : > "$LOG"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/gliff-preflight.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
-log "gliff Debian preflight 1.2.0 — $(date -Is) — read-only; output in $OUT"
+log "gliff Debian preflight 1.3.0 — $(date -Is) — read-only; output in $OUT"
 
 #= ---- 1. the system ----------------------------------------------------------
 section "1. System"

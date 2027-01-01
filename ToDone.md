@@ -230,6 +230,9 @@ Support today:
 
 Newest first. Format: `### YYYY-MM-DD — summary (commit)`, then a line or two.
 
+### 2027-01-01 — Debian preflight 1.3.0; Hyprland installed on Parrot (feature/debian-preflight)
+The user ran install.sh (Hyprland 0.57.2 + build deps), built with rustup's 1.99 (Debian's /usr/bin/cargo 1.85 came first in PATH; fixed by putting ~/.cargo/bin first), installed to /usr/local, and logs in to Hyprland; `hyprland-guiutils` was needed at first login. 1.3.0: hyprland-guiutils joins the Hyprland packages; the look inside also flags session-wide files (/etc/profile.d, environment.d, Xsession.d, /etc/xdg outside autostart, display manager config) and dpkg diversions. Tried here on im-config and xdg-user-dirs.
+
 ### 2027-01-01 — Debian preflight 1.2.0: broken third-party sources are a WARN (feature/debian-preflight)
 Second Parrot run: 16 PASS, 0 WARN; Hyprland 0.57.2 from Parrot (16 packages without Recommends; 99 with the build deps), nothing from backports, nothing that starts in Plasma (hyprland's postinst sets a file capability), VA-API H.264 decode and encode and Vulkan pass, Timeshift present. The only FAIL: three third-party sources (CrossPaste, griffo.io, nushell on fury.io) failing `apt update`. 1.2.0 reports those as a WARN (they give apt no packages), and install.sh carries on past them while keeping the plan check.
 
