@@ -87,6 +87,31 @@ Hyprland 0.55 with gliff without touching the host's packages.
 To undo, run `~/gliff-preflight/rollback.sh`, then compare with the saved
 selections.
 
+## A desktop in Hyprland: ParrotOS's own (parrot-desktop-hyprland)
+
+```sh
+scripts/debian-preflight.sh -x "parrot-desktop-hyprland" --with-recommends
+sudo timeshift --create --comments "before parrot-desktop-hyprland"
+~/gliff-preflight/install.sh
+~/gliff-preflight/plasma-guard.sh     # --undo removes what it added
+```
+
+The first Parrot run (2026-12-31) showed what reaches Plasma:
+
+* **blueman's tray applet**, an autostart entry with no `NotShowIn=KDE`.
+  plasma-guard.sh puts a copy in `~/.config/autostart` with `NotShowIn=KDE;`.
+* **waybar, mako, hyprpaper and hypridle**, user services Debian enables for
+  every graphical session, and Plasma starts one too. plasma-guard.sh adds a
+  drop-in to each one, `/etc/systemd/user/<unit>.d/gliff-only-hyprland.conf`
+  with `ConditionEnvironment=XDG_CURRENT_DESKTOP=Hyprland`. Plasma sets
+  `XDG_CURRENT_DESKTOP=KDE`, so they're skipped there.
+* **blueman-mechanism**, a system helper started over D-Bus on request. It's
+  listed, not changed.
+* **XFCE/Thunar settings** under `/etc/xdg/xfce4`, `/etc/xdg/Thunar` and
+  `/etc/xdg/tumbler`. Only those programs read them (a note, not a warning).
+
+Hyprland doesn't read autostart entries, so the copies change nothing there.
+
 ## What this does and doesn't cover
 
 * **Covered, almost for certain:** what changes at the package level. A PASS

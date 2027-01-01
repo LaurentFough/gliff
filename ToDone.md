@@ -230,6 +230,9 @@ Support today:
 
 Newest first. Format: `### YYYY-MM-DD — summary (commit)`, then a line or two.
 
+### 2027-01-01 — Debian preflight 1.4.0: plasma-guard.sh; merged into the working branch
+Parrot run with parrot-desktop-hyprland (78 packages, no upgrades or removals) showed wrong results after the Hyprland install (FAIL: hyprland found as "none" because installed; the session entry as a WARN; VA-API read from the current display) and an understated scan (waybar, mako, hyprpaper, hypridle user services enabled for every graphical session, Plasma's too). 1.4.0: reads the installed Hyprland, vainfo on the render node (`--display drm`), user services are a WARN, /etc/xdg files only flagged where Plasma or GTK/Qt apps read them, and a generated `plasma-guard.sh` (autostart copies with NotShowIn=KDE in ~/.config/autostart; `ConditionEnvironment=XDG_CURRENT_DESKTOP=Hyprland` drop-ins; `--undo`). Tested here on blueman + waybar + mako: guard, re-run, undo. `feature/debian-preflight` merged into `acrogenesis/macos-client-host`.
+
 ### 2027-01-01 — Debian preflight 1.3.0; Hyprland installed on Parrot (feature/debian-preflight)
 The user ran install.sh (Hyprland 0.57.2 + build deps), built with rustup's 1.99 (Debian's /usr/bin/cargo 1.85 came first in PATH; fixed by putting ~/.cargo/bin first), installed to /usr/local, and logs in to Hyprland; `hyprland-guiutils` was needed at first login. 1.3.0: hyprland-guiutils joins the Hyprland packages; the look inside also flags session-wide files (/etc/profile.d, environment.d, Xsession.d, /etc/xdg outside autostart, display manager config) and dpkg diversions. Tried here on im-config and xdg-user-dirs.
 

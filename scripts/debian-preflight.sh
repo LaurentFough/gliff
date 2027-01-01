@@ -3,7 +3,15 @@
 #= debian-preflight.sh — read-only checks before installing Hyprland (from
 #= trixie-backports) and gliff's build dependencies on a Debian 13 desktop
 #= you depend on, such as ParrotOS 7 with KDE Plasma.
-#= Version: 1.3.0
+#= Version: 1.4.0
+#=   1.4.0: after Hyprland is installed: reads its installed version, and the
+#=          session entry is expected; VA-API checked on the render node
+#=          (vainfo --display drm, as gliff uses it), not the current display;
+#=          user services a package enables are a WARN (they start in every
+#=          graphical session, Plasma's too); /etc/xdg files only flagged
+#=          where Plasma or GTK/Qt apps read them; writes plasma-guard.sh
+#=          (keeps flagged autostart entries and user services out of Plasma;
+#=          --undo removes what it added).
 #=   1.3.0: hyprland-guiutils with Hyprland (it asks for it at first login);
 #=          the look inside also flags files that change every session,
 #=          Plasma's included (/etc/profile.d, /etc/environment.d,
@@ -68,6 +76,9 @@ BACKPORTS_LINE_KEY=/usr/share/keyrings/debian-archive-keyring.gpg
 
 PASS=0 WARN=0 FAIL=0
 UPDATE_ERR=0
+GUARD_AUTOSTART=()
+GUARD_USER_UNITS=()
+GUARD_SYS_UNITS=()
 LOG=/dev/null
 
 usage() { sed -n 's/^#= \{0,1\}//p' "$0" | sed -n '/^Usage:/,/^Logging:/p'; }
@@ -153,6 +164,23 @@ judge() {
     fi
 }
 
+#= session_file PATH: "warn" if a file a package installs is read by every
+#= session or by Plasma / GTK / Qt apps in it, "note" if only its own program
+#= reads it (e.g. /etc/xdg/Thunar/, /etc/xdg/xfce4/), "" if neither.
+session_file() {
+    case "$1" in
+        ./etc/profile.d/?*|./etc/environment.d/?*|./usr/lib/environment.d/?*|./etc/X11/Xsession.d/?*) echo warn ;;
+        ./usr/lib/systemd/user-environment-generators/?*|./etc/lightdm/?*|./etc/sddm.conf.d/?*) echo warn ;;
+        ./etc/xdg/autostart/*) echo "" ;;
+        ./etc/xdg/mimeapps.list|./etc/xdg/*-mimeapps.list|./etc/xdg/kdeglobals|./etc/xdg/k*rc|./etc/xdg/plasma*) echo warn ;;
+        ./etc/xdg/gtk-[34].0/?*|./etc/xdg/qt*ct/?*|./etc/xdg/fontconfig/?*|./etc/xdg/user-dirs*|./etc/xdg/Trolltech.conf) echo warn ;;
+        ./etc/xdg/menus/applications.menu|./etc/xdg/menus/plasma-*|./etc/xdg/menus/kde-*) echo warn ;;
+        ./etc/xdg/*/) echo "" ;;
+        ./etc/xdg/?*) echo note ;;
+        *) echo "" ;;
+    esac
+}
+
 #= judge_autostart FILE PKG NAME: does this autostart entry start in Plasma?
 judge_autostart() {
     local only not hidden
@@ -195,22 +223,28 @@ scan_debs() {
         while read -r a; do
             n_auto=$((n_auto + 1))
             dpkg-deb --fsys-tarfile "$f" | tar -xOf - "$a" > "$d/a.desktop" 2>/dev/null || continue
-            judge_autostart "$d/a.desktop" "$pkg" "${a##*/}"
+            w0=$WARN; judge_autostart "$d/a.desktop" "$pkg" "${a##*/}"
+            [ "$WARN" != "$w0" ] && GUARD_AUTOSTART+=("${a##*/}")
         done < <(grep -E '^\./etc/xdg/autostart/[^/]+\.desktop$' "$d/list")
+        local nf=0
         while read -r a; do
-            n_auto=$((n_auto + 1))
-            warn "$pkg: installs ${a#.} (applies to every session, Plasma included: read it before installing)"
-        done < <(grep -E '^\./(etc/profile\.d/.+|etc/environment\.d/.+|usr/lib/environment\.d/.+|etc/X11/Xsession\.d/.+|etc/xdg/[^a][^/]*/.+|etc/xdg/[^/]+\.conf|etc/lightdm/.+|etc/sddm\.conf\.d/.+|usr/lib/systemd/user-environment-generators/.+)$' "$d/list")
+            case "$(session_file "$a")" in
+                warn) n_auto=$((n_auto + 1)); warn "$pkg: installs ${a#.} (read by every session or by Plasma's apps: read it before installing)" ;;
+                note) nf=$((nf + 1)) ;;
+            esac
+        done < <(grep -E '^\./(etc|usr/lib/environment\.d|usr/lib/systemd/user-environment-generators)/' "$d/list")
+        [ "$nf" -gt 0 ] && log "      note: $pkg installs $nf file(s) under /etc/xdg that only its own program reads"
         dpkg-deb --ctrl-tarfile "$f" | tar -xOf - ./preinst ./postinst 2>/dev/null | grep -q 'dpkg-divert' &&
             warn "$pkg: diverts another package's file (dpkg-divert): read its preinst/postinst"
         post=$(dpkg-deb --ctrl-tarfile "$f" | tar -xOf - ./postinst 2>/dev/null || true)
         [ -n "$post" ] || continue
         while read -r unit; do
-            n_svc=$((n_svc + 1))
+            n_svc=$((n_svc + 1)); GUARD_SYS_UNITS+=("$unit")
             warn "$pkg: enables and starts the system service $unit at install (it also runs in Plasma; check what it does, e.g. whether it listens on the network)"
         done < <(grep -v -- '--user' <<< "$post" | grep -oE "deb-systemd-helper (--quiet )?enable '?[^' ]+\.(service|socket|timer)" | awk '{print $NF}' | tr -d "'" | sort -u)
         while read -r unit; do
-            log "      note: $pkg enables the user service $unit"
+            n_svc=$((n_svc + 1)); GUARD_USER_UNITS+=("$unit")
+            warn "$pkg: enables the user service $unit for every graphical session, Plasma's too (plasma-guard.sh limits it to Hyprland)"
         done < <(grep -- '--user' <<< "$post" | grep -oE "enable '?[^' ]+\.(service|socket|timer)" | awk '{print $NF}' | tr -d "'" | sort -u)
         while read -r alt; do
             case "$alt" in
@@ -223,7 +257,7 @@ scan_debs() {
         grep -qE '^\./(usr/share/polkit-1/rules\.d|etc/polkit-1)' "$d/list" && log "      note: $pkg adds polkit rules"
         grep -qE '^\./(usr/)?lib/udev/rules\.d/' "$d/list" && log "      note: $pkg adds udev rules"
     done
-    log "      looked inside $(ls "$d"/*.deb 2>/dev/null | wc -l) package(s): $n_auto autostart or session-wide file(s), $n_svc enabled system service(s)"
+    log "      looked inside $(ls "$d"/*.deb 2>/dev/null | wc -l) package(s): $n_auto autostart or session-wide file(s), $n_svc enabled service(s)"
     [ "$n_auto" = 0 ] && [ "$n_svc" = 0 ] && pass "$2: nothing in these packages starts on its own in Plasma"
     return 0
 }
@@ -261,6 +295,11 @@ S
     }
     auto "Exec=blueman-applet" 1; auto "OnlyShowIn=Hyprland;" 0; auto "NotShowIn=KDE;GNOME;" 0
     auto "OnlyShowIn=KDE;XFCE;" 1; auto "Hidden=true" 0
+    sf() { local got; got=$(session_file "$1")
+        if [ "$got" = "$2" ]; then echo "ok   session_file $1 → ${got:-none}"; else echo "FAIL session_file $1: wanted ${2:-none}, got ${got:-none}"; ok=0; fi; }
+    sf ./etc/profile.d/x.sh warn; sf ./etc/xdg/Thunar/uca.xml note; sf ./etc/xdg/xfce4/xfconf/ ""
+    sf ./etc/xdg/menus/xfce-applications.menu note; sf ./etc/xdg/menus/applications.menu warn
+    sf ./etc/xdg/mimeapps.list warn; sf ./etc/xdg/gtk-3.0/settings.ini warn; sf ./usr/bin/x ""
     [ "$(parse_sim "$t/ok" | head -n 1)" = "$(printf 'install\tlibaquamarine8\t-\t0.9.5-1~bpo13+1\tDebian Backports:stable-backports')" ] \
         && echo "ok   parse: new package, version and release" || { echo "FAIL parse"; ok=0; }
     rm -rf "$t"
@@ -275,7 +314,7 @@ LOG="$OUT/preflight-$STAMP.log"
 : > "$LOG"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/gliff-preflight.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
-log "gliff Debian preflight 1.3.0 — $(date -Is) — read-only; output in $OUT"
+log "gliff Debian preflight 1.4.0 — $(date -Is) — read-only; output in $OUT"
 
 #= ---- 1. the system ----------------------------------------------------------
 section "1. System"
@@ -341,8 +380,13 @@ else
 fi
 INST_OPTS=(--no-install-recommends)
 [ "$RECOMMENDS" = 1 ] && INST_OPTS=()
-BP_VER=$({ "${APT[@]}" -q -s install hyprland 2>/dev/null || true; } | awk '/^Inst hyprland /{print}' | sed -E 's/.*\(([^ ]+).*/\1/')
-log "      hyprland that would be installed: ${BP_VER:-none}"
+HYPR_INSTALLED=$(dpkg-query -W -f='${db:Status-Abbrev} ${Version}' hyprland 2>/dev/null | awk '$1 ~ /^ii/ {print $2}')
+if [ -n "$HYPR_INSTALLED" ]; then
+    BP_VER=$HYPR_INSTALLED; log "      hyprland already installed: $BP_VER"
+else
+    BP_VER=$({ "${APT[@]}" -q -s install hyprland 2>/dev/null || true; } | awk '/^Inst hyprland /{print}' | sed -E 's/.*\(([^ ]+).*/\1/')
+    log "      hyprland that would be installed: ${BP_VER:-none}"
+fi
 if [ -n "$BP_VER" ] && dpkg --compare-versions "${BP_VER%%+*}" ge 0.54; then
     pass "Hyprland $BP_VER ≥ 0.54 (ext-image-copy-capture, which gliff-server captures with)"
 else
@@ -398,7 +442,9 @@ section "5. Desktop"
 DM=$(basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo none)" .service)
 log "      display manager: $DM; this session: ${XDG_CURRENT_DESKTOP:-?} on ${XDG_SESSION_TYPE:-?}"
 { ls /usr/share/wayland-sessions/ 2>/dev/null || true; } | sed 's/^/      session: /' | tee -a "$LOG"
-if [ -e /usr/share/wayland-sessions/hyprland.desktop ]; then
+if [ -e /usr/share/wayland-sessions/hyprland.desktop ] && [ -n "$HYPR_INSTALLED" ]; then
+    pass "Hyprland's session entry is installed (from the hyprland package); Plasma stays the default at the login screen"
+elif [ -e /usr/share/wayland-sessions/hyprland.desktop ]; then
     warn "a Hyprland session is already installed (which version? 'hyprctl version' from it)"
 else
     pass "Hyprland will be a separate entry at the login screen; $DM keeps your last session (Plasma) as the default"
@@ -418,10 +464,13 @@ else
     warn "no /dev/dri/renderD*: no GPU decode or encode"
 fi
 if command -v vainfo > /dev/null; then
-    VA=$(vainfo 2>/dev/null || true)
+    NODE=$(ls /dev/dri/renderD* 2>/dev/null | head -n 1)
+    #= On the render node, as gliff opens it (libva-drm), whatever the session.
+    VA=$(vainfo --display drm --device "${NODE:-/dev/dri/renderD128}" 2>&1 || true)
     printf '%s\n' "$VA" > "$OUT/vainfo-$STAMP.txt"
     if grep -qE 'VAProfileH264(Main|High).*VAEntrypointVLD' <<< "$VA"; then pass "VA-API H.264 decode (client)"; else warn "no VA-API H.264 decode: the client decodes on the CPU"; fi
     if grep -qE 'VAProfileH264(Main|High).*VAEntrypointEncSlice' <<< "$VA"; then pass "VA-API H.264 encode (server)"; else warn "no VA-API H.264 encode: the server encodes on the CPU"; fi
+    grep -qE 'VAProfileH264' <<< "$VA" || log "      vainfo said: $(grep -m2 -iE 'error|fail|driver' <<< "$VA" | tr '\n' ' ')"
 else
     log "      vainfo not installed (it is in the build dependencies); re-run after"
 fi
@@ -479,6 +528,43 @@ grep -E '^(Inst|Remv)' "$OUT/sim-all-$STAMP.txt" > "$OUT/sim-expected.txt" || tr
     echo "#= Compare with the saved list: dpkg --get-selections | diff '$OUT/selections-before-$STAMP.txt' -"
 } > "$OUT/rollback.sh"
 chmod +x "$OUT/install.sh" "$OUT/rollback.sh"
+
+#= ---- plasma-guard.sh: keep what the scan flagged out of Plasma -------------
+{
+    echo "#!/bin/sh"
+    echo "#= Generated by debian-preflight.sh $STAMP. Run it AFTER install.sh, as you."
+    echo "#= Keeps autostart entries and user services the preflight flagged out of Plasma:"
+    echo "#=   autostart: a copy in ~/.config/autostart with KDE added to NotShowIn (only yours);"
+    echo "#=   user services: a drop-in ConditionEnvironment=XDG_CURRENT_DESKTOP=Hyprland (sudo, all users)."
+    echo "#= --undo removes exactly what it added. Hyprland never reads autostart entries."
+    echo "set -eu"
+    echo "MARK='# added by gliff plasma-guard'"
+    echo "DROPIN=gliff-only-hyprland.conf"
+    echo 'UNDO=0; [ "${1:-}" = --undo ] && UNDO=1'
+    echo 'A="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"; mkdir -p "$A"'
+    for e in "${GUARD_AUTOSTART[@]}"; do
+        echo "f=/etc/xdg/autostart/$e; o=\"\$A/$e\""
+        echo 'if [ "$UNDO" = 1 ]; then grep -qF "$MARK" "$o" 2>/dev/null && rm -f "$o" && echo "removed $o"; :'
+        echo 'elif [ -e "$o" ]; then echo "kept your own $o"'
+        echo 'elif [ -e "$f" ]; then'
+        echo '    n=$(sed -n "s/^NotShowIn=//p" "$f" | head -n 1)'
+        echo '    awk -v n="NotShowIn=${n}KDE;" -v m="$MARK" '"'"'/^NotShowIn=/ {next} {print} /^\[Desktop Entry\]/ {print m; print n}'"'"' "$f" > "$o" && echo "$o: not in Plasma"'
+        echo 'else echo "$f not installed; skipped"; fi'
+    done
+    for u in "${GUARD_USER_UNITS[@]}"; do
+        echo "d=/etc/systemd/user/$u.d"
+        echo 'if [ "$UNDO" = 1 ]; then sudo rm -f "$d/$DROPIN"; sudo rmdir "$d" 2>/dev/null || true; echo "'"$u"': drop-in removed"'
+        echo 'else sudo mkdir -p "$d" && printf "[Unit]\n%s\nConditionEnvironment=XDG_CURRENT_DESKTOP=Hyprland\n" "$MARK" | sudo tee "$d/$DROPIN" > /dev/null && echo "'"$u"': only in Hyprland"; fi'
+    done
+    for u in "${GUARD_SYS_UNITS[@]}"; do
+        echo "#= System service $u runs for every session; to turn it off: sudo systemctl disable --now $u"
+    done
+    echo 'systemctl --user daemon-reload 2>/dev/null || true'
+    echo 'echo "done; log out of Plasma and back in to check"'
+} > "$OUT/plasma-guard.sh"
+chmod +x "$OUT/plasma-guard.sh"
+[ $(( ${#GUARD_AUTOSTART[@]} + ${#GUARD_USER_UNITS[@]} )) -gt 0 ] &&
+    log "      after installing, run $OUT/plasma-guard.sh: keeps ${#GUARD_AUTOSTART[@]} autostart entr(y/ies) and ${#GUARD_USER_UNITS[@]} user service(s) out of Plasma"
 
 section "Summary"
 log "      PASS $PASS, WARN $WARN, FAIL $FAIL"
