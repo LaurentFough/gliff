@@ -230,6 +230,21 @@ Support today:
 
 Newest first. Format: `### YYYY-MM-DD — summary (commit)`, then a line or two.
 
+### 2027-01-01 — Debian preflight 1.4.0: plasma-guard.sh; merged into the working branch
+Parrot run with parrot-desktop-hyprland (78 packages, no upgrades or removals) showed wrong results after the Hyprland install (FAIL: hyprland found as "none" because installed; the session entry as a WARN; VA-API read from the current display) and an understated scan (waybar, mako, hyprpaper, hypridle user services enabled for every graphical session, Plasma's too). 1.4.0: reads the installed Hyprland, vainfo on the render node (`--display drm`), user services are a WARN, /etc/xdg files only flagged where Plasma or GTK/Qt apps read them, and a generated `plasma-guard.sh` (autostart copies with NotShowIn=KDE in ~/.config/autostart; `ConditionEnvironment=XDG_CURRENT_DESKTOP=Hyprland` drop-ins; `--undo`). Tested here on blueman + waybar + mako: guard, re-run, undo. `feature/debian-preflight` merged into `acrogenesis/macos-client-host`.
+
+### 2027-01-01 — Debian preflight 1.3.0; Hyprland installed on Parrot (feature/debian-preflight)
+The user ran install.sh (Hyprland 0.57.2 + build deps), built with rustup's 1.99 (Debian's /usr/bin/cargo 1.85 came first in PATH; fixed by putting ~/.cargo/bin first), installed to /usr/local, and logs in to Hyprland; `hyprland-guiutils` was needed at first login. 1.3.0: hyprland-guiutils joins the Hyprland packages; the look inside also flags session-wide files (/etc/profile.d, environment.d, Xsession.d, /etc/xdg outside autostart, display manager config) and dpkg diversions. Tried here on im-config and xdg-user-dirs.
+
+### 2027-01-01 — Debian preflight 1.2.0: broken third-party sources are a WARN (feature/debian-preflight)
+Second Parrot run: 16 PASS, 0 WARN; Hyprland 0.57.2 from Parrot (16 packages without Recommends; 99 with the build deps), nothing from backports, nothing that starts in Plasma (hyprland's postinst sets a file capability), VA-API H.264 decode and encode and Vulkan pass, Timeshift present. The only FAIL: three third-party sources (CrossPaste, griffo.io, nushell on fury.io) failing `apt update`. 1.2.0 reports those as a WARN (they give apt no packages), and install.sh carries on past them while keeping the plan check.
+
+### 2027-01-01 — Debian preflight 1.1.0 after the first Parrot 7.5 run (feature/debian-preflight)
+First run (Parrot 7.5, lightdm, Intel Iris Xe, btrfs): no upgrades or removals, but Hyprland came from Parrot's own repo (0.57.2+ds-1parrot11), and with Recommends it pulls in `parrot-desktop-hyprland` (96 packages); the isolated `apt update` also failed. 1.1.0: `--no-install-recommends` by default (`--with-recommends`), backports source and pin only when the plan uses them, apt update errors shown in the log, and a look inside the planned .debs (autostart entries without NotShowIn=KDE, services enabled in postinst, alternatives, setcap, polkit, udev; `--no-scan`). Self-test adds 5 autostart cases; the scan was tried on blueman + avahi here.
+
+### 2027-01-01 — Debian 13 / ParrotOS 7 read-only preflight for Hyprland + build deps (feature/debian-preflight)
+`scripts/debian-preflight.sh` 1.0.0: isolated apt simulation with trixie-backports pinned to the Hyprland family; FAIL on any removal or non-Hyprland backport upgrade; GPU/desktop/disk/snapshot checks; writes guarded install.sh and rollback.sh. Self-test passes (mawk-safe); smoke-run end-to-end on Ubuntu. `docs/debian.md` adds the 3-stage plan (preflight → distrobox → install).
+
 ### 2026-11-12 — Upstream PR branches (from omacom/main 0.4.3)
 `pr/linux-install-root` (2c3b6c5): upstream's `bin/install` does its root steps through GLIFF_AUTH / PACMAN_AUTH / sudo / doas / su instead of `makepkg -fsi`; `scripts/install-root-check.sh` in check.sh (fails on the old script). `pr/linux-mesh-machines` (374c062): `gliff_transport::mesh` + the address-bar mesh menu and `gliff --mesh [--offline] [--json]`, ported to upstream's `main.rs`/`recent.rs`. fmt and workspace clippy pass here; both need testing on Omarchy before the PRs are opened. Not sent to acrogenesis/gliff: both change upstream's code, not #47's. Mac and #80/#98-based features wait for those PRs upstream.
 
